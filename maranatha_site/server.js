@@ -228,13 +228,17 @@ function getMailConfig() {
   const host = process.env.SMTP_HOST || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
   const port = parseInt(process.env.SMTP_PORT || (process.env.SMTP_SECURE === 'true' ? '465' : '587'), 10);
   const secure = process.env.SMTP_SECURE === 'true' || port === 465;
-  const from = process.env.SMTP_FROM || (user ? `"The Church of Pentecost · Maranatha & English Assembly CM" <${user}>` : '');
-  return { host, port, secure, user, pass, from };
+  const fromMatch = (process.env.SMTP_FROM || '').match(/<([^>]+)>/);
+  const senderEmail = process.env.EMAIL_FROM || user || (fromMatch ? fromMatch[1].trim() : (process.env.SMTP_FROM || '').trim());
+  const from = process.env.SMTP_FROM || (senderEmail ? `"The Church of Pentecost · Maranatha & English Assembly CM" <${senderEmail}>` : '');
+  const brevoApiKey = process.env.BREVO_API_KEY || '';
+  const resendApiKey = process.env.RESEND_API_KEY || '';
+  return { host, port, secure, user, pass, senderEmail, from, brevoApiKey, resendApiKey };
 }
 
 function isMailerConfigured() {
   const cfg = getMailConfig();
-  return Boolean(cfg.host && cfg.user && cfg.pass);
+  return Boolean(cfg.brevoApiKey || cfg.resendApiKey || (cfg.host && cfg.user && cfg.pass));
 }
 
 function escapeHtmlServer(value) {
@@ -243,40 +247,25 @@ function escapeHtmlServer(value) {
   )[c]);
 }
 
-async function sendPasswordResetEmail(toEmail, fullName, code) {
-  const cfg = getMailConfig();
-  if (!cfg.host || !cfg.user || !cfg.pass) {
-    throw new Error('SMTP credentials are not configured');
-  }
-
-  const transporter = nodemailer.createTransport({
-    host: cfg.host,
-    port: cfg.port,
-    secure: cfg.secure,
-    auth: { user: cfg.user, pass: cfg.pass }
-  });
-
+function buildPasswordResetEmailContent(fullName, code) {
   const safeName = escapeHtmlServer(fullName || 'Member');
   const formattedCode = `${code.slice(0, 3)} ${code.slice(3)}`;
+  const subject = 'Password Reset Verification Code — Maranatha & English Assembly CM';
+  const text = [
+    `Hello ${fullName || 'Member'},`,
+    '',
+    'We received a request to reset your password for The Church of Pentecost — Maranatha and English Assembly Children Ministry Portal.',
+    '',
+    `Your 6-digit verification code is: ${code}`,
+    '',
+    'This code is valid for 15 minutes and can only be used once.',
+    'If you did not request a password reset, you can safely ignore this email.',
+    '',
+    'Blessings,',
+    'Maranatha & English Assembly CM Portal Team'
+  ].join('\n');
 
-  await transporter.sendMail({
-    from: cfg.from,
-    to: toEmail,
-    subject: 'Password Reset Verification Code — Maranatha & English Assembly CM',
-    text: [
-      `Hello ${fullName || 'Member'},`,
-      '',
-      'We received a request to reset your password for The Church of Pentecost — Maranatha and English Assembly Children Ministry Portal.',
-      '',
-      `Your 6-digit verification code is: ${code}`,
-      '',
-      'This code is valid for 15 minutes and can only be used once.',
-      'If you did not request a password reset, you can safely ignore this email.',
-      '',
-      'Blessings,',
-      'Maranatha & English Assembly CM Portal Team'
-    ].join('\n'),
-    html: `
+  const html = `
       <div style="font-family: 'Segoe UI', Arial, sans-serif; background-color: #FAF8F5; padding: 32px 16px; color: #111827;">
         <div style="max-width: 520px; margin: 0 auto; background: #FFFFFF; border-radius: 14px; overflow: hidden; border: 1px solid #E6E1D6; box-shadow: 0 8px 24px rgba(11, 25, 56, 0.08);">
           <div style="background: #0B1938; padding: 24px 28px; border-bottom: 3px solid #D99600;">
@@ -298,8 +287,108 @@ async function sendPasswordResetEmail(toEmail, fullName, code) {
           </div>
         </div>
       </div>
-    `
-  });
+    `;
+
+  return { subject, text, html };
+}
+
+async function sendPasswordResetEmail(toEmail, fullName, code) {
+  const cfg = getMailConfig();
+  const { subject, text, html } = buildPasswordResetEmailContent(fullName, code);
+
+  // Each provider is tried in order. If one fails (bad key, unverified sender,
+  // blocked port...), we log it and move on to the next one configured.
+  const providers = [];
+
+  // 1. HTTPS Email APIs (Port 443 — never blocked on Render Free Tier)
+  if (cfg.brevoApiKey) {
+    providers.push({
+      name: 'Brevo',
+      send: async () => {
+        if (!cfg.senderEmail) throw new Error('Set EMAIL_FROM or SMTP_USER to your verified Brevo sender email');
+        const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            'accept': 'application/json',
+            'content-type': 'application/json',
+            'api-key': cfg.brevoApiKey
+          },
+          body: JSON.stringify({
+            sender: { name: 'The Church of Pentecost · Maranatha & English Assembly CM', email: cfg.senderEmail },
+            to: [{ email: toEmail, name: fullName || toEmail }],
+            subject,
+            textContent: text,
+            htmlContent: html
+          })
+        });
+        if (!resp.ok) {
+          const errBody = await resp.text().catch(() => '');
+          throw new Error(`Brevo API error (${resp.status}): ${errBody}`);
+        }
+      }
+    });
+  }
+
+  if (cfg.resendApiKey) {
+    providers.push({
+      name: 'Resend',
+      send: async () => {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'authorization': `Bearer ${cfg.resendApiKey}`
+          },
+          body: JSON.stringify({
+            from: cfg.from || 'CM Portal <onboarding@resend.dev>',
+            to: [toEmail],
+            subject,
+            text,
+            html
+          })
+        });
+        if (!resp.ok) {
+          const errBody = await resp.text().catch(() => '');
+          throw new Error(`Resend API error (${resp.status}): ${errBody}`);
+        }
+      }
+    });
+  }
+
+  // 2. Standard SMTP (works locally or on paid Render plans; Render free tier blocks ports 25/465/587)
+  if (cfg.host && cfg.user && cfg.pass) {
+    providers.push({
+      name: 'SMTP',
+      send: async () => {
+        const transporter = nodemailer.createTransport({
+          host: cfg.host,
+          port: cfg.port,
+          secure: cfg.secure,
+          auth: { user: cfg.user, pass: cfg.pass },
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 12000
+        });
+        await transporter.sendMail({ from: cfg.from, to: toEmail, subject, text, html });
+      }
+    });
+  }
+
+  if (!providers.length) {
+    throw new Error('Email credentials are not configured');
+  }
+
+  let lastError;
+  for (const provider of providers) {
+    try {
+      await provider.send();
+      return;
+    } catch (err) {
+      lastError = err;
+      console.error(`Password reset email via ${provider.name} failed:`, err.message);
+    }
+  }
+  throw lastError;
 }
 
 function generateResetCode() {
@@ -613,7 +702,10 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       await sendPasswordResetEmail(user.email, user.fullName, code);
     } catch (mailErr) {
       console.error('Password reset email send error:', mailErr.message);
-      // Roll back active reset code & cooldown if SMTP fails
+      if (mailErr.code === 'ETIMEDOUT' || mailErr.code === 'ECONNREFUSED' || /timeout/i.test(mailErr.message)) {
+        console.error('Hint: Hosting platforms like Render Free Tier block outbound SMTP ports (25/465/587). Configure BREVO_API_KEY (recommended) or RESEND_API_KEY to send via HTTPS Port 443.');
+      }
+      // Roll back active reset code & cooldown if email fails
       resetCooldowns.delete(email);
       if (resetId) {
         await withDatabase(connection =>

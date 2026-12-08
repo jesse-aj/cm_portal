@@ -540,3 +540,36 @@ form button[type="submit"]:hover {
         padding: 40px 24px;
     }
 }
+
+/* Password show/hide toggle */
+.password-field {
+  position: relative;
+  width: 100%;
+}
+.password-field input {
+  padding-right: 44px;
+}
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: #6b7280;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.password-toggle:hover,
+.password-toggle:focus-visible {
+  color: #111827;
+  background: rgba(0, 0, 0, 0.05);
+  outline: none;
+}

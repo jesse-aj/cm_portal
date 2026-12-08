@@ -17,7 +17,7 @@ async function sendJson(url, options = {}) {
     try {
         data = responseText ? JSON.parse(responseText) : {};
     } catch {
-        throw new Error('The server returned an unexpected response. Open this site through http://localhost:3000 and try again.');
+        throw new Error('The server returned an unexpected response. Please try again in a moment.');
     }
     if (!response.ok) throw new Error(data.message || 'Request failed');
     return data;
@@ -1243,3 +1243,37 @@ if (document.getElementById('karaokeHymnsList')) {
     initUserKaraoke();
 }
 
+
+// --- Show / hide password toggle (eye icon) ---
+// Adds an eye button to every password field on the page. It only reveals what is
+// typed in the field; stored passwords are bcrypt hashes and cannot be displayed.
+(function setupPasswordToggles() {
+    const EYE_OPEN = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const EYE_OFF = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19C5 19 1 12 1 12a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/></svg>';
+
+    document.querySelectorAll('input[type="password"]').forEach(input => {
+        if (input.dataset.toggleReady) return;
+        input.dataset.toggleReady = '1';
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'password-field';
+        input.parentNode.insertBefore(wrapper, input);
+        wrapper.appendChild(input);
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'password-toggle';
+        button.setAttribute('aria-label', 'Show password');
+        button.setAttribute('aria-pressed', 'false');
+        button.innerHTML = EYE_OPEN;
+        button.addEventListener('click', () => {
+            const showing = input.type === 'text';
+            input.type = showing ? 'password' : 'text';
+            button.innerHTML = showing ? EYE_OPEN : EYE_OFF;
+            button.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+            button.setAttribute('aria-pressed', String(!showing));
+            input.focus();
+        });
+        wrapper.appendChild(button);
+    });
+})();
