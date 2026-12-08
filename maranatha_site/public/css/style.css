@@ -349,6 +349,186 @@ form button[type="submit"]:hover {
     color: var(--navy-700);
 }
 
+.label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+}
+
+.label-row label {
+    margin-bottom: 0;
+}
+
+.forgot-link {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--navy-800);
+    text-decoration: none;
+    border-bottom: 1px solid var(--gold-500);
+    padding-bottom: 1px;
+    transition: color 0.15s ease;
+}
+
+.forgot-link:hover {
+    color: var(--gold-500);
+}
+
+/* =========================================================
+   FORGOT PASSWORD / OTP RESET STEPPER
+   ========================================================= */
+.reset-stepper {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 22px;
+}
+
+.reset-step {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--ivory-50);
+    border: 1px solid var(--ivory-200);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-500);
+    transition: all 0.2s ease;
+}
+
+.reset-step-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--ivory-200);
+    color: var(--ink-700);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.reset-step.active {
+    background: var(--navy-900);
+    border-color: var(--navy-900);
+    color: var(--white);
+}
+
+.reset-step.active .reset-step-num {
+    background: var(--gold-400);
+    color: var(--navy-950);
+}
+
+.reset-step.done {
+    background: var(--gold-100);
+    border-color: var(--gold-400);
+    color: var(--navy-900);
+}
+
+.reset-step.done .reset-step-num {
+    background: var(--navy-900);
+    color: var(--gold-400);
+}
+
+.reset-alert {
+    padding: 11px 14px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    line-height: 1.5;
+    margin-bottom: 18px;
+    border: 1px solid transparent;
+}
+
+.reset-alert.info {
+    background: var(--ivory-100);
+    border-color: var(--stone-300);
+    color: var(--navy-900);
+}
+
+.reset-alert.success {
+    background: #ECFDF5;
+    border-color: #A7F3D0;
+    color: #065F46;
+}
+
+.reset-alert.error {
+    background: #FEF2F2;
+    border-color: #FECACA;
+    color: #991B1B;
+}
+
+.otp-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--ivory-50);
+    border: 1px solid var(--ivory-200);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 18px;
+    font-size: 12.5px;
+    color: var(--ink-700);
+}
+
+.otp-timer-badge {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--navy-900);
+    background: var(--gold-100);
+    border: 1px solid var(--gold-400);
+    padding: 3px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.otp-timer-badge.expired {
+    background: #FEF2F2;
+    border-color: #FCA5A5;
+    color: #991B1B;
+}
+
+.otp-input {
+    font-family: var(--font-mono) !important;
+    font-size: 22px !important;
+    font-weight: 700;
+    letter-spacing: 0.4em;
+    text-align: center;
+}
+
+.otp-actions-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 14px;
+    font-size: 13px;
+}
+
+.text-action-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--navy-800);
+    border-bottom: 1px solid var(--gold-500);
+    cursor: pointer;
+}
+
+.text-action-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    border-bottom-color: transparent;
+}
+
 @media (max-width: 900px) {
     .editorial-shell {
         grid-template-columns: 1fr;

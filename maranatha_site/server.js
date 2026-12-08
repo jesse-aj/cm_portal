@@ -5,6 +5,7 @@ const express = require('express');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const nodemailer = require('nodemailer');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
@@ -214,6 +215,121 @@ const dbConfig = {
     : undefined
 };
 const sessions = new Map();
+const resetCooldowns = new Map();
+
+// --- Password Reset & Email Configuration ---
+const RESET_CODE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const RESET_MAX_ATTEMPTS = 5;
+const RESET_COOLDOWN_MS = 60 * 1000; // 1 minute between requests per email
+
+function getMailConfig() {
+  const user = process.env.SMTP_USER || process.env.EMAIL_USER || '';
+  const pass = process.env.SMTP_PASS || process.env.EMAIL_PASS || '';
+  const host = process.env.SMTP_HOST || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+  const port = parseInt(process.env.SMTP_PORT || (process.env.SMTP_SECURE === 'true' ? '465' : '587'), 10);
+  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+  const from = process.env.SMTP_FROM || (user ? `"The Church of Pentecost · Maranatha & English Assembly CM" <${user}>` : '');
+  return { host, port, secure, user, pass, from };
+}
+
+function isMailerConfigured() {
+  const cfg = getMailConfig();
+  return Boolean(cfg.host && cfg.user && cfg.pass);
+}
+
+function escapeHtmlServer(value) {
+  return String(value || '').replace(/[&<>'"]/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }
+  )[c]);
+}
+
+async function sendPasswordResetEmail(toEmail, fullName, code) {
+  const cfg = getMailConfig();
+  if (!cfg.host || !cfg.user || !cfg.pass) {
+    throw new Error('SMTP credentials are not configured');
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: { user: cfg.user, pass: cfg.pass }
+  });
+
+  const safeName = escapeHtmlServer(fullName || 'Member');
+  const formattedCode = `${code.slice(0, 3)} ${code.slice(3)}`;
+
+  await transporter.sendMail({
+    from: cfg.from,
+    to: toEmail,
+    subject: 'Password Reset Verification Code — Maranatha & English Assembly CM',
+    text: [
+      `Hello ${fullName || 'Member'},`,
+      '',
+      'We received a request to reset your password for The Church of Pentecost — Maranatha and English Assembly Children Ministry Portal.',
+      '',
+      `Your 6-digit verification code is: ${code}`,
+      '',
+      'This code is valid for 15 minutes and can only be used once.',
+      'If you did not request a password reset, you can safely ignore this email.',
+      '',
+      'Blessings,',
+      'Maranatha & English Assembly CM Portal Team'
+    ].join('\n'),
+    html: `
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; background-color: #FAF8F5; padding: 32px 16px; color: #111827;">
+        <div style="max-width: 520px; margin: 0 auto; background: #FFFFFF; border-radius: 14px; overflow: hidden; border: 1px solid #E6E1D6; box-shadow: 0 8px 24px rgba(11, 25, 56, 0.08);">
+          <div style="background: #0B1938; padding: 24px 28px; border-bottom: 3px solid #D99600;">
+            <div style="font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #F5B800; font-weight: 700;">The Church of Pentecost</div>
+            <div style="font-size: 18px; color: #FFFFFF; font-weight: 700; margin-top: 4px;">Maranatha &amp; English Assembly CM</div>
+          </div>
+          <div style="padding: 28px;">
+            <p style="margin: 0 0 14px; font-size: 15px;">Hello <strong>${safeName}</strong>,</p>
+            <p style="margin: 0 0 20px; font-size: 14px; line-height: 1.6; color: #374151;">
+              Use the 6-digit verification code below to reset your portal password. For your security, this code will expire in <strong>15 minutes</strong>.
+            </p>
+            <div style="background: #FAF8F5; border: 1px dashed #D99600; border-radius: 10px; padding: 18px; text-align: center; margin: 0 0 22px;">
+              <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #6B7280; margin-bottom: 6px;">Verification Code</div>
+              <div style="font-family: 'Courier New', monospace; font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #0B1938;">${formattedCode}</div>
+            </div>
+            <p style="margin: 0; font-size: 12.5px; line-height: 1.5; color: #6B7280;">
+              Never share this code with anyone. If you did not request a password reset, please ignore this message—your current password will remain unchanged.
+            </p>
+          </div>
+        </div>
+      </div>
+    `
+  });
+}
+
+function generateResetCode() {
+  return crypto.randomInt(0, 1000000).toString().padStart(6, '0');
+}
+
+function hashResetCode(code) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyResetCodeHash(code, storedHash) {
+  const parts = String(storedHash || '').split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  const actualHex = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const actualBuf = Buffer.from(actualHex, 'hex');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+function invalidateUserSessions(userId) {
+  for (const [token, session] of sessions.entries()) {
+    if (session && session.id === userId) {
+      sessions.delete(token);
+    }
+  }
+}
 
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
@@ -360,6 +476,20 @@ async function initDB() {
         [process.env.ADMIN_NAME || 'Administrator', process.env.ADMIN_EMAIL, process.env.ADMIN_USERNAME, passwordHash]
       );
     }
+
+    // --- Password Resets Table ---
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS password_resets (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        code_hash VARCHAR(128) NOT NULL,
+        attempts INT NOT NULL DEFAULT 0,
+        expires_at BIGINT NOT NULL,
+        used TINYINT(1) NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )
+    `);
   });
 }
 
@@ -425,6 +555,192 @@ app.post('/logout', (req, res) => {
   if (token) sessions.delete(token);
   res.setHeader('Set-Cookie', 'session=; HttpOnly; Max-Age=0; SameSite=Lax; Path=/');
   res.json({ success: true });
+});
+
+// --- Forgot Password & Reset (OTP with 15-min TTL) ---
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return sendError(res, 'Please enter a valid email address.', 400);
+  }
+
+  if (!isMailerConfigured()) {
+    return sendError(
+      res,
+      'Email delivery is not configured on the server yet. Please contact an administrator to set SMTP credentials.',
+      503
+    );
+  }
+
+  // Enforce per-email cooldown uniformly (prevents email enumeration & email spam)
+  const now = Date.now();
+  const lastRequested = resetCooldowns.get(email) || 0;
+  if (now - lastRequested < RESET_COOLDOWN_MS) {
+    const waitSeconds = Math.ceil((RESET_COOLDOWN_MS - (now - lastRequested)) / 1000);
+    return sendError(res, `Please wait ${waitSeconds} seconds before requesting another code.`, 429);
+  }
+  resetCooldowns.set(email, now);
+
+  const genericMessage = 'If an account is registered with that email, a 6-digit verification code has been sent. It expires in 15 minutes.';
+
+  try {
+    const [users] = await withDatabase(connection =>
+      connection.execute('SELECT id, fullName, email FROM users WHERE LOWER(email) = ? LIMIT 1', [email])
+    );
+
+    if (!users.length) {
+      return res.json({ success: true, message: genericMessage });
+    }
+
+    const user = users[0];
+    const code = generateResetCode();
+    const codeHash = hashResetCode(code);
+    const expiresAt = now + RESET_CODE_TTL_MS;
+
+    let resetId;
+    await withDatabase(async connection => {
+      // Remove stale records older than 24h and invalidate any prior active codes for this user
+      await connection.execute('DELETE FROM password_resets WHERE expires_at < ?', [now - 24 * 60 * 60 * 1000]);
+      await connection.execute('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0', [user.id]);
+      const [result] = await connection.execute(
+        'INSERT INTO password_resets (user_id, code_hash, expires_at) VALUES (?, ?, ?)',
+        [user.id, codeHash, expiresAt]
+      );
+      resetId = result.insertId;
+    });
+
+    try {
+      await sendPasswordResetEmail(user.email, user.fullName, code);
+    } catch (mailErr) {
+      console.error('Password reset email send error:', mailErr.message);
+      // Roll back active reset code & cooldown if SMTP fails
+      resetCooldowns.delete(email);
+      if (resetId) {
+        await withDatabase(connection =>
+          connection.execute('UPDATE password_resets SET used = 1 WHERE id = ?', [resetId])
+        ).catch(() => {});
+      }
+      return sendError(res, 'Could not send verification email right now. Please try again shortly.', 500);
+    }
+
+    res.json({ success: true, message: genericMessage });
+  } catch (error) {
+    console.error('Forgot password error:', error.message);
+    sendError(res, 'Could not process password reset request.');
+  }
+});
+
+async function validateResetOtpForEmail(email, code) {
+  const [rows] = await withDatabase(connection =>
+    connection.execute(
+      `SELECT pr.id, pr.user_id, pr.code_hash, pr.attempts, pr.expires_at
+       FROM password_resets pr
+       INNER JOIN users u ON u.id = pr.user_id
+       WHERE LOWER(u.email) = ? AND pr.used = 0
+       ORDER BY pr.id DESC
+       LIMIT 1`,
+      [email]
+    )
+  );
+
+  if (!rows.length) {
+    return { valid: false, status: 400, message: 'Invalid or expired verification code.' };
+  }
+
+  const record = rows[0];
+  const now = Date.now();
+
+  if (Number(record.expires_at) < now) {
+    await withDatabase(connection =>
+      connection.execute('UPDATE password_resets SET used = 1 WHERE id = ?', [record.id])
+    );
+    return { valid: false, status: 400, message: 'This verification code has expired (15-minute limit). Please request a new code.' };
+  }
+
+  if (Number(record.attempts) >= RESET_MAX_ATTEMPTS) {
+    await withDatabase(connection =>
+      connection.execute('UPDATE password_resets SET used = 1 WHERE id = ?', [record.id])
+    );
+    return { valid: false, status: 429, message: 'Too many incorrect attempts. Please request a new verification code.' };
+  }
+
+  const isMatch = verifyResetCodeHash(code, record.code_hash);
+  if (!isMatch) {
+    const nextAttempts = Number(record.attempts) + 1;
+    const exhausted = nextAttempts >= RESET_MAX_ATTEMPTS ? 1 : 0;
+    await withDatabase(connection =>
+      connection.execute('UPDATE password_resets SET attempts = ?, used = ? WHERE id = ?', [nextAttempts, exhausted, record.id])
+    );
+    const remaining = RESET_MAX_ATTEMPTS - nextAttempts;
+    if (remaining <= 0) {
+      return { valid: false, status: 429, message: 'Too many incorrect attempts. This code has been locked—please request a new one.' };
+    }
+    return { valid: false, status: 400, message: `Incorrect verification code. ${remaining} attempt(s) remaining.` };
+  }
+
+  return { valid: true, record };
+}
+
+app.post('/api/auth/verify-reset-code', async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const code = String(req.body.code || '').replace(/\s+/g, '');
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return sendError(res, 'Valid email address is required.', 400);
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return sendError(res, 'Please enter the 6-digit numeric code.', 400);
+  }
+
+  try {
+    const check = await validateResetOtpForEmail(email, code);
+    if (!check.valid) return sendError(res, check.message, check.status);
+
+    const remainingMs = Math.max(0, Number(check.record.expires_at) - Date.now());
+    res.json({
+      success: true,
+      message: 'Code verified. Enter your new password below.',
+      expiresInSeconds: Math.floor(remainingMs / 1000)
+    });
+  } catch (error) {
+    console.error('Verify reset code error:', error.message);
+    sendError(res, 'Could not verify reset code.');
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const code = String(req.body.code || '').replace(/\s+/g, '');
+  const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return sendError(res, 'Valid email address is required.', 400);
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return sendError(res, 'Please enter a valid 6-digit verification code.', 400);
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    return sendError(res, 'New password must be between 6 and 128 characters.', 400);
+  }
+
+  try {
+    const check = await validateResetOtpForEmail(email, code);
+    if (!check.valid) return sendError(res, check.message, check.status);
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await withDatabase(async connection => {
+      await connection.execute('UPDATE users SET password = ? WHERE id = ?', [passwordHash, check.record.user_id]);
+      await connection.execute('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0', [check.record.user_id]);
+    });
+
+    // Revoke any active sessions for this user across devices
+    invalidateUserSessions(check.record.user_id);
+
+    res.json({ success: true, message: 'Password updated successfully! You can now sign in with your new password.' });
+  } catch (error) {
+    console.error('Reset password error:', error.message);
+    sendError(res, 'Could not reset password.');
+  }
 });
 
 // --- Feedback (user) ---

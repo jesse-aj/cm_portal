@@ -93,6 +93,258 @@ if (loginForm) {
     });
 }
 
+// --- Forgot Password / 15-Min OTP Flow ---
+const forgotEmailForm = document.getElementById('forgotEmailForm');
+if (forgotEmailForm) {
+    const verifyOtpForm = document.getElementById('verifyOtpForm');
+    const resetPasswordForm = document.getElementById('resetPasswordForm');
+    const resetSuccessActions = document.getElementById('resetSuccessActions');
+    const resetAlert = document.getElementById('resetAlert');
+    const emailInput = document.getElementById('resetEmail');
+    const otpInput = document.getElementById('otpCode');
+    const otpTargetEmail = document.getElementById('otpTargetEmail');
+    const resetConfirmedEmail = document.getElementById('resetConfirmedEmail');
+    const otpCountdownBadge = document.getElementById('otpCountdownBadge');
+    const resetStepCountdownBadge = document.getElementById('resetStepCountdownBadge');
+    const sendCodeBtn = document.getElementById('sendCodeBtn');
+    const verifyOtpBtn = document.getElementById('verifyOtpBtn');
+    const saveNewPasswordBtn = document.getElementById('saveNewPasswordBtn');
+    const resendCodeBtn = document.getElementById('resendCodeBtn');
+    const changeEmailBtn = document.getElementById('changeEmailBtn');
+    const stepNodes = document.querySelectorAll('.reset-step[data-step]');
+
+    let activeResetEmail = '';
+    let activeVerifiedCode = '';
+    let otpExpiresAtMs = 0;
+    let countdownIntervalId = null;
+    let resendCooldownIntervalId = null;
+
+    function showResetAlert(message, type = 'info') {
+        if (!resetAlert) return;
+        resetAlert.textContent = message;
+        resetAlert.className = `reset-alert ${type}`;
+        resetAlert.hidden = false;
+    }
+
+    function hideResetAlert() {
+        if (!resetAlert) return;
+        resetAlert.hidden = true;
+        resetAlert.textContent = '';
+    }
+
+    function setResetStep(stepNumber) {
+        forgotEmailForm.hidden = stepNumber !== 1;
+        verifyOtpForm.hidden = stepNumber !== 2;
+        resetPasswordForm.hidden = stepNumber !== 3;
+        resetSuccessActions.hidden = stepNumber !== 4;
+
+        stepNodes.forEach(node => {
+            const num = Number(node.dataset.step);
+            node.classList.toggle('active', num === stepNumber);
+            node.classList.toggle('done', num < stepNumber);
+        });
+    }
+
+    function formatCountdown(ms) {
+        const totalSecs = Math.max(0, Math.floor(ms / 1000));
+        const mins = Math.floor(totalSecs / 60);
+        const secs = totalSecs % 60;
+        return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+
+    function stopExpiryCountdown() {
+        if (countdownIntervalId) {
+            clearInterval(countdownIntervalId);
+            countdownIntervalId = null;
+        }
+    }
+
+    function startExpiryCountdown(durationMs = 15 * 60 * 1000) {
+        stopExpiryCountdown();
+        otpExpiresAtMs = Date.now() + durationMs;
+
+        const tick = () => {
+            const remaining = otpExpiresAtMs - Date.now();
+            const isExpired = remaining <= 0;
+            const label = isExpired ? 'Expired' : formatCountdown(remaining);
+            [otpCountdownBadge, resetStepCountdownBadge].forEach(badge => {
+                if (!badge) return;
+                badge.textContent = label;
+                badge.classList.toggle('expired', isExpired);
+            });
+            if (isExpired) {
+                stopExpiryCountdown();
+                showResetAlert('Your 15-minute verification window has expired. Please request a new code.', 'error');
+            }
+        };
+
+        tick();
+        countdownIntervalId = setInterval(tick, 1000);
+    }
+
+    function startResendCooldown(seconds = 60) {
+        if (!resendCodeBtn) return;
+        if (resendCooldownIntervalId) clearInterval(resendCooldownIntervalId);
+        let left = seconds;
+        const update = () => {
+            if (left > 0) {
+                resendCodeBtn.disabled = true;
+                resendCodeBtn.textContent = `Resend code (${left}s)`;
+                left -= 1;
+            } else {
+                clearInterval(resendCooldownIntervalId);
+                resendCooldownIntervalId = null;
+                resendCodeBtn.disabled = false;
+                resendCodeBtn.textContent = 'Resend code';
+            }
+        };
+        update();
+        resendCooldownIntervalId = setInterval(update, 1000);
+    }
+
+    // Keep OTP field strictly numeric (6 digits max)
+    if (otpInput) {
+        otpInput.addEventListener('input', () => {
+            otpInput.value = otpInput.value.replace(/\D/g, '').slice(0, 6);
+        });
+    }
+
+    async function requestResetCode(email) {
+        const result = await sendJson('/api/auth/forgot-password', {
+            method: 'POST',
+            body: JSON.stringify({ email })
+        });
+        activeResetEmail = email;
+        activeVerifiedCode = '';
+        if (otpTargetEmail) otpTargetEmail.textContent = email;
+        if (otpInput) otpInput.value = '';
+        setResetStep(2);
+        startExpiryCountdown(15 * 60 * 1000);
+        startResendCooldown(60);
+        showResetAlert(result.message, 'info');
+        if (otpInput) otpInput.focus();
+    }
+
+    // Step 1: Request 6-digit code
+    forgotEmailForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        hideResetAlert();
+        const email = String(emailInput?.value || '').trim().toLowerCase();
+        if (!email) return;
+
+        sendCodeBtn.disabled = true;
+        sendCodeBtn.textContent = 'Sending Code...';
+        try {
+            await requestResetCode(email);
+        } catch (error) {
+            showResetAlert(error.message, 'error');
+        } finally {
+            sendCodeBtn.disabled = false;
+            sendCodeBtn.textContent = 'Send 6-Digit Code';
+        }
+    });
+
+    // Resend code button
+    if (resendCodeBtn) {
+        resendCodeBtn.addEventListener('click', async () => {
+            if (!activeResetEmail || resendCodeBtn.disabled) return;
+            hideResetAlert();
+            resendCodeBtn.disabled = true;
+            resendCodeBtn.textContent = 'Sending...';
+            try {
+                await requestResetCode(activeResetEmail);
+            } catch (error) {
+                showResetAlert(error.message, 'error');
+                resendCodeBtn.disabled = false;
+                resendCodeBtn.textContent = 'Resend code';
+            }
+        });
+    }
+
+    // Change email button
+    if (changeEmailBtn) {
+        changeEmailBtn.addEventListener('click', () => {
+            stopExpiryCountdown();
+            hideResetAlert();
+            activeVerifiedCode = '';
+            setResetStep(1);
+            if (emailInput) emailInput.focus();
+        });
+    }
+
+    // Step 2: Verify 6-digit code
+    verifyOtpForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        hideResetAlert();
+        const code = String(otpInput?.value || '').replace(/\D/g, '');
+        if (!/^\d{6}$/.test(code)) {
+            showResetAlert('Please enter all 6 digits of your verification code.', 'error');
+            return;
+        }
+
+        verifyOtpBtn.disabled = true;
+        verifyOtpBtn.textContent = 'Verifying...';
+        try {
+            const result = await sendJson('/api/auth/verify-reset-code', {
+                method: 'POST',
+                body: JSON.stringify({ email: activeResetEmail, code })
+            });
+            activeVerifiedCode = code;
+            if (resetConfirmedEmail) resetConfirmedEmail.textContent = activeResetEmail;
+            if (typeof result.expiresInSeconds === 'number') {
+                startExpiryCountdown(result.expiresInSeconds * 1000);
+            }
+            setResetStep(3);
+            showResetAlert(result.message, 'success');
+            document.getElementById('newPassword')?.focus();
+        } catch (error) {
+            showResetAlert(error.message, 'error');
+        } finally {
+            verifyOtpBtn.disabled = false;
+            verifyOtpBtn.textContent = 'Verify Code';
+        }
+    });
+
+    // Step 3: Save new password
+    resetPasswordForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        hideResetAlert();
+        const newPassword = document.getElementById('newPassword')?.value || '';
+        const confirmNewPassword = document.getElementById('confirmNewPassword')?.value || '';
+
+        if (newPassword.length < 6) {
+            showResetAlert('Password must be at least 6 characters long.', 'error');
+            return;
+        }
+        if (newPassword !== confirmNewPassword) {
+            showResetAlert('Passwords do not match. Please re-enter them carefully.', 'error');
+            return;
+        }
+
+        saveNewPasswordBtn.disabled = true;
+        saveNewPasswordBtn.textContent = 'Updating Password...';
+        try {
+            const result = await sendJson('/api/auth/reset-password', {
+                method: 'POST',
+                body: JSON.stringify({
+                    email: activeResetEmail,
+                    code: activeVerifiedCode,
+                    newPassword
+                })
+            });
+            stopExpiryCountdown();
+            if (resendCooldownIntervalId) clearInterval(resendCooldownIntervalId);
+            setResetStep(4);
+            showResetAlert(result.message, 'success');
+        } catch (error) {
+            showResetAlert(error.message, 'error');
+        } finally {
+            saveNewPasswordBtn.disabled = false;
+            saveNewPasswordBtn.textContent = 'Reset Password';
+        }
+    });
+}
+
 // --- User: Submit Feedback ---
 const userFeedbackForm = document.getElementById('userFeedbackForm');
 if (userFeedbackForm) {
